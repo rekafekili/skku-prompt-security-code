@@ -1,0 +1,45 @@
+# Sensitive environment & credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+*service-account*.json
+
+# Real or participant data guardrails (only synthetic benchmarks allowed in git)
+*participants_key*
+*lifedw-prompts*
+*.xlsx
+*.gdoc
+*.gsheet
+
+# Python / ML environments & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+wandb/
+outputs/
+logs/
+
+# LaTeX build artifacts (keep .tex, .bib, .sty, .cls)
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+
+# macOS & temp markers
+.DS_Store
+.keep_tmp
