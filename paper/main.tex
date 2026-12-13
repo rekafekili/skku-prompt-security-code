@@ -1,0 +1,505 @@
+\documentclass{article}
+
+\PassOptionsToPackage{numbers, compress}{natbib}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{kotex}
+\usepackage[sglblindworkshop, final]{neurips_2026}
+\usepackage{enumitem}
+\setlist{leftmargin=1.6em, itemsep=1.5pt, topsep=2pt, parsep=1pt}
+\AtBeginDocument{\linespread{1}\selectfont}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsmath, amssymb, amsfonts, amsthm}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, fit, calc, backgrounds}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{multirow}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+
+\workshoptitle{ADS5035: Data-Driven Security and Privacy (Final Project)}
+
+\title{Reversible Pseudonymization for Korean Prompts:\\Particle Agreement and Alias-Resilient Restoration}
+
+\author{%
+  Seongyun Cho \qquad Sodam Jeong \\
+  Team PT11, Sungkyunkwan University (SKKU)\\
+  Seoul, Republic of Korea
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Delegating user prompts to external large language models (LLMs) exposes sensitive personal histories outside organizational trust boundaries—a core AI safety and data-privacy risk. While reversible prompt pseudonymization gateways (e.g., \textsc{SurrogateShield}) preserve downstream utility in English by swapping direct identifiers with type-consistent surrogates before API transmission and restoring them in model replies, they implicitly rely on isolating-language morphology where entities are whitespace-delimited and invariant to surrounding syntax. We show that transferring these English-centric proxies to Korean—an agglutinative language—triggers two structural failures: (1) \emph{bidirectional allomorphic particle mismatch}, where naive span substitution breaks coda-conditioned postpositions (\emph{josa}) on both the outbound prompt and the restored reply; and (2) \emph{surname-truncation restoration leak}, where external LLMs naturally drop surnames in unspaced Korean names (e.g., referring to \emph{Bak Ji-a} as \emph{Ji-a ssi}), causing exact-match lookup vaults to leak raw surrogates into user-facing outputs. Motivated by a usage audit of $N=836$ prompts from an AI educational writing platform (59\% life/career narratives, 0\% structured contact IDs), we formalize morphology-aware reversible pseudonymization and evaluate five strategies (\textbf{S0}--\textbf{S4}) across a controlled synthetic benchmark ($N=3{,}000$ trials per cell, 10 allomorphic particle slots). We derive closed-form mismatch expectations ($p_1 = 46.5\%$ single-entity; $71.3\%$ two-entity) that closely match empirical naive substitution errors (\textbf{68.5\%} for person prompts, \textbf{33.1\%} for organizations). Pairing $O(1)$ Unicode Hangul syllable coda arithmetic (\textbf{S1}, $0.00$ bits leakage, $0.03$\,ms latency)—or coda-class-matched sampling (\textbf{S2}, $1.46$ bits leakage, $85.4\%$ residual entropy) for span invariance—with a \emph{Full + Given-Name Alias Vault} and \emph{distinct given-name session sampling} reduces bidirectional particle errors from $68.5\%$ to \textbf{0.0\%} and eliminates surname-truncation surrogate leaks from $99.0\%$ to \textbf{0.0\%} without auxiliary model training.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Interactive applications built on external large language models (LLMs)—spanning educational tutoring, autobiographical writing assistants, and enterprise productivity suites—routinely forward user-authored prompts to third-party cloud APIs outside the platform's trust boundary~\citep{hou2025general, zhan2025malicious, zhou2026mathedpii}. Because commercial or cross-border model endpoints may log queries, retain conversational context, or expose data to unauthorized inspection, unredacted prompt delegation constitutes an immediate AI safety and personal-data exposure hazard~\citep{chowdhury2026preempt, pham2026promptanonymity}. At the same time, irreversible redaction or coarse differential privacy (DP) text rewriting degrades semantic coherence and renders personalized generation tasks unusable whenever the model's reply must explicitly name the user's real-world people and institutions~\citep{deusser2026impact, pasch2025balancing}.
+
+To reconcile utility with boundary protection, recent systems have converged on \emph{reversible prompt pseudonymization}—often termed a \emph{dehydrate--rehydrate} or \emph{veil--then--reveal} loop~\citep{jathanna2026surrogateshield, elmahallawy2026veilthenreveal, hu2026drsl}. A trusted local or platform gateway detects personally identifiable information (PII), substitutes each entity with a realistic surrogate stored in a session vault, transmits the sanitized prompt to an untrusted LLM, and reverses the mapping on the returned completion. In English, replacing \texttt{"Alice met Bob"} with \texttt{"Clara met David"} is a context-free string operation: whitespace cleanly isolates proper nouns, and English syntax imposes no phonological agreement between a proper noun's final phoneme and adjacent prepositions or verbs.
+
+We demonstrate that this isolating-language assumption fails systematically in \textbf{Korean}, an agglutinative language in which grammatical roles are marked by bound postpositional particles (\emph{josa}) directly suffixed to nominal stems without intervening whitespace~\citep{lee2026thunderdeidplus, lee2026koreanjamo}. Specifically, Korean postpositions exhibit strict phonological allomorphy governed by whether the preceding syllable ends in a vowel (no coda, \emph{batchim}), a liquid coda (\texttt{ㄹ}), or another consonant coda. Furthermore, three-syllable Korean personal names concatenate a monosyllabic surname and a disyllabic given name without spaces (e.g., 박지아, \emph{Bak Ji-a}), yet conversational Korean pragmatics frequently drops the surname and attaches an honorific marker in responses (e.g., 지아 씨, \emph{Ji-a ssi}). When English-centric reversible proxies are applied directly to Korean prompts, two compounding failures emerge:
+
+\begin{itemize}
+  \item \textbf{Failure Mode 1 (Bidirectional Particle Break):} When a user writes ``홍길동은'' (\emph{Hong Gil-dong-eun} \texttt{[+coda, TOP]}), naive span replacement (\textbf{S0}) with vowel-final ``김지아'' (\emph{Gim Ji-a} \texttt{[-coda]}) emits ungrammatical ``김지아은*'' (needs \emph{-neun}). Conversely, when the LLM replies fluently around the surrogate—``김지아가'' (\texttt{[-coda, NOM]})—naive restoration yields ``홍길동가*'' (needs \emph{-i}), corrupting user-facing text.
+  \item \textbf{Failure Mode 2 (Surname-Truncation Leak):} When a vault stores only exact full names $\{\text{김민준} \leftrightarrow \text{박지아}\}$, an LLM reply addressing ``지아 씨는\dots'' (\emph{Ji-a ssi-neun}) evades exact lookup, leaking the raw surrogate given name into $99.0\%$ of truncated replies.
+\end{itemize}
+
+\paragraph{Motivating Domain Audit.}
+Our work is motivated by \textsc{MEWZ}, an AI autobiographical and career writing platform for high-school and adult learners. Because the platform already stores user drafts server-side, the trust boundary lies between the trusted platform backend and untrusted external LLM APIs (spanning domestic, US, and Chinese providers). An aggregated diagnostic audit of $N=836$ adult prompts from a prior course deployment (category counts only; zero raw user texts are stored or evaluated here) showed that \textbf{59\%} contain personal life/career history centered on \emph{person names} and \emph{affiliated organizations}, whereas \textbf{0\%} (0/836) contain phone numbers or emails—rendering structured FPE defenses~\citep{chowdhury2026preempt} insufficient without morphology-aware name and organization surrogates.
+
+\paragraph{Research Questions and Contributions.}
+We study three research questions: \textbf{RQ1 (Particle Mismatch):} How often do bidirectional particle errors arise across allomorphic slots, and does closed-form phonological theory match empirical rates? \textbf{RQ2 (Privacy--Invariance Trade-off):} How do dynamic particle re-selection (\textbf{S1}), coda-matched sampling (\textbf{S2}), suffix-preserving org replacement (\textbf{S3}), and placeholders (\textbf{S4}) trade off grammar, streaming invariance, and bit leakage? \textbf{RQ3 (Alias Restoration):} Can given-name alias vaulting with collision-free session sampling eliminate truncation leaks and homonym collisions? Our contributions are:
+\begin{enumerate}
+  \item \textbf{Linguistic \& Information-Theoretic Formalization:} We formalize bidirectional Korean prompt pseudonymization, derive exact closed-form mismatch expectations across 10 particle slots (Proposition~\ref{prop:mismatch}), and prove the coda-leakage bound $I(X; X') = H(C) = 1.46$\,bits for \textbf{S2} versus $0.00$\,bits for \textbf{S1} (Proposition~\ref{prop:leakage}).
+  \item \textbf{Zero-Training $O(1)$ Gateway \& Collision-Free Alias Vault:} We combine constant-time Unicode Hangul coda arithmetic ($0.03$\,ms/prompt, zero extra LM calls) with a single-pass \emph{Full + Given-Name Alias Vault} and \emph{distinct given-name session sampling} (Algorithm~\ref{alg:gateway}).
+  \item \textbf{Synthetic Benchmark \& Orthogonal Decomposition:} Across $N=3{,}000$ synthetic trials/cell decoupling Surrogate Leak Rate ($\mathrm{SLR}$), Entity Mismatch ($\mathrm{EMR}$), and Restored Particle Error ($\mathrm{PER}_{\mathrm{out}}$), our defense cuts $68.5\%$ person and $33.1\%$ organization particle errors to \textbf{0.0\%} and eliminates $99.0\%$ truncation leaks to \textbf{0.0\%} (\url{https://github.com/rekafekili/skku-prompt-security-code}).
+\end{enumerate}
+
+\section{Related work}
+\label{sec:related}
+
+\paragraph{Reversible Prompt Pseudonymization Gateways.}
+\citet{hou2025general} formalized cloud-LLM prompt pseudonymization into a three-stage pipeline (entity detection, surrogate generation, and replacement). Building on this paradigm, \textsc{SurrogateShield}~\citep{jathanna2026surrogateshield} introduced a client-side reversible proxy with encrypted local vaults, demonstrating that type-consistent surrogates outperform redaction placeholders (\texttt{[NAME]}) by $13.26$ percentage points in BERTScore while hiding PII slot locations from structural inference. \textsc{Veil-Then-Reveal}~\citep{elmahallawy2026veilthenreveal} combined FPE for structured identifiers with keyed-hash surrogate dictionaries to achieve cross-session unlinkability, while \textsc{DR-SL}~\citep{hu2026drsl} observed that surface-form drift in cloud LLM outputs threatens deterministic rehydration. Alternative paradigms rely on FPE and metric differential privacy (\textsc{Pr$\epsilon\epsilon$mpt}~\citep{chowdhury2026preempt}), local small-LM query rewriting (\textsc{PAPILLON}~\citep{siyan2025papillon}, \textsc{LOPSIDED}~\citep{serenari2025lopsided}), or user-led interactive minimization (\textsc{Rescriber}~\citep{zhou2025rescriber}). Concurrently, \citet{deusser2026impact} showed across multi-task LLM benchmarks that reversible pseudonymization consistently preserves task accuracy better than deletion, whereas \citet{pasch2025balancing} found in English personal writing tasks that simple placeholder masking can rival naive surrogates on large instruction-tuned models—motivating our explicit inclusion of placeholder strategy \textbf{S4}. However, as summarized in Table~\ref{tab:related}, none of these English-centric systems account for bound postpositional allomorphy or unspaced surname truncation.
+
+\begin{table}[t]
+  \caption{Comparison of prompt privacy gateways and morphologically rich de-identification studies. Our framework uniquely addresses bidirectional Korean particle agreement, information-theoretic coda leakage, and unspaced given-name alias restoration in zero-training constant time.}
+  \label{tab:related}
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3.0pt}
+  \begin{tabular}{@{}lcccccc@{}}
+    \toprule
+    Framework / Study & Bidir.\ & Korean & Out/In Josa & Alias / Trunc.\ & Zero Extra & Quantified \\
+    & Loop & Focus & Agreement & Resilience & LM Calls & Bit Leakage \\
+    \midrule
+    \textsc{SurrogateShield}~\citep{jathanna2026surrogateshield} & \checkmark & -- & -- & -- & \checkmark & -- \\
+    \textsc{Veil-Then-Reveal}~\citep{elmahallawy2026veilthenreveal} & \checkmark & -- & -- & -- & \checkmark & -- \\
+    \textsc{Pr$\epsilon\epsilon$mpt}~\citep{chowdhury2026preempt} & \checkmark\,(FPE) & -- & -- & -- & \checkmark & \checkmark\,(DP) \\
+    PrivateNLP '25~\citep{pasch2025balancing} & \checkmark & -- & -- & -- & \checkmark & -- \\
+    En--Ru Benchmark~\citep{beskorovainyi2026reversible} & \checkmark & --\,(Ru) & --\,(Diag.) & -- & \checkmark & -- \\
+    \textsc{Thunder-DeID+}~\citep{lee2026thunderdeidplus} & --\,(Static) & \checkmark & --\,(BPE) & -- & --\,(Trained) & -- \\
+    Policy Middleware~\citep{sim2026middleware} & \checkmark & \checkmark & -- & -- & \checkmark & -- \\
+    \midrule
+    \textbf{Ours (S1/S2 + Alias Vault)} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark\,($O(1)$)} & \textbf{\checkmark\,(0\% leak)} & \textbf{\checkmark\,($0.03$\,ms)} & \textbf{\checkmark\,($0$/$1.46$\,b)} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Korean and Morphologically Rich De-identification.}
+Multilingual evaluations confirm that English anonymizers degrade outside isolating languages~\citep{chew2026localizing}; notably, \citet{beskorovainyi2026reversible} reported severe case-inflection mismatches when restoring names into Russian text. In Korean, prior work focuses largely on \emph{static one-way de-identification}: \textsc{Thunder-DeID}~\citep{hahm2025thunderdeid} and \textsc{Thunder-DeID+}~\citep{lee2026thunderdeidplus} showed that standard BPE tokenizers merge Korean PII stems with adjacent postpositions, while \textsc{K-LegalDeID}~\citep{choi2026klegaldeid} reached $0.9923$ entity F1 with \texttt{KLUEBERT-CRF}. For prompts, \citet{sim2026middleware} proposed policy-based Korean entity replacement without handling postpositional allomorphy or surname truncation, while \citet{lee2026koreanjamo} quantified how syllable-level perturbations impair Korean LLM comprehension.
+
+\paragraph{Threat Boundaries and Inference-Driven Re-identification.}
+Frontier LLMs and web-enabled agents can infer identities from quasi-identifiers or writing style even after direct PII removal~\citep{staab2025anonymizers, li2026aura, swanson2026deanonymization, pham2026promptanonymity}. Because generative paraphrasing alters authorial voice needed in educational writing, we scope our gateway to deterministic protection of \emph{direct identifiers} (names and organizations) across the server-to-API boundary, complementary to local model distillation~\citep{posada2026shield}.
+
+\section{Threat model and problem formulation}
+\label{sec:problem}
+
+\subsection{System and threat model}
+\label{subsec:threat}
+
+\paragraph{Trust Boundary and Entity Policy.}
+We consider an end user, a \emph{trusted platform server} (e.g., \textsc{MEWZ}), and an \emph{untrusted external LLM API} modeled as an \emph{honest-but-curious} passive adversary that faithfully runs inference while logging prompts to harvest direct identifiers (Figure~\ref{fig:arch}). Transport is TLS-encrypted and the session vault $\mathcal{M}$ never leaves the server; quasi-identifier linkage~\citep{staab2025anonymizers, li2026aura} and stylometry~\citep{pham2026promptanonymity} are out of scope (Section~\ref{sec:discussion}). Guided by our audit ($N=836$: $59\%$ life/career history, $0\%$ phone/email), we protect person names ($\mathsf{PER}$) and organizations ($\mathsf{ORG}$), distinguishing: (1) \textbf{Public Topic (\textsc{Keep})}, where the organization is the subject of factual inquiry (``한빛전자의 반도체 전망'', retained for factual grounding); and (2) \textbf{Personal Affiliation (\textsc{Replace})}, where it reveals user workplace/school/hospital history (``내 첫 직장 한빛전자'', replaced via generic suffix retention \textbf{S3}, e.g., 새솔전자). Following modular evaluation standards~\citep{pasch2025balancing, deusser2026impact}, we assume oracle spans and affiliation labels (realizable via \texttt{KLUEBERT-CRF}~\citep{choi2026klegaldeid} + ownership rules) to isolate morphological and restoration mechanics.
+
+\subsection{Formal problem definition and orthogonal metrics}
+\label{subsec:metrics}
+
+Let $x \in \Sigma^*$ denote an original Korean prompt containing $K$ sensitive entity occurrences $\{(e_k, \tau_k, \sigma_k)\}_{k=1}^K$, where $e_k \in \mathcal{E}$ is the surface span, $\tau_k \in \{\mathsf{PER}, \mathsf{ORG}_{\mathrm{aff}}\}$ is its entity type, and $\sigma_k \in \mathcal{S} \cup \{\varnothing\}$ is the grammatical particle slot immediately suffixed to $e_k$. Let $\mathrm{wf}(z; \mathcal{E}') \in \{0, 1\}$ denote a morphological well-formedness predicate verifying that every entity $e' \in \mathcal{E}'$ occurring in text $z$ is followed by the phonologically licensed allomorph of its particle slot.
+
+\begin{definition}[Bidirectional Reversible Pseudonymization]
+\label{def:loop}
+A reversible pseudonymization gateway is a pair of deterministic or keyed-randomized operators $(\mathcal{P}, \mathcal{R})$ over a session vault $\mathcal{M}$:
+\begin{equation}
+  (\tilde{x}, \mathcal{M}) = \mathcal{P}(x; \mathcal{V}, \xi), \qquad \tilde{y} = \mathcal{F}_{\mathrm{LLM}}(\tilde{x}), \qquad \hat{y} = \mathcal{R}(\tilde{y}; \mathcal{M}),
+\end{equation}
+where $\mathcal{V}$ is a public surrogate pool, $\xi$ is session randomness, $\tilde{x}$ is the sanitized prompt sent to the untrusted model $\mathcal{F}_{\mathrm{LLM}}$, $\tilde{y}$ is the raw LLM reply written over surrogates, and $\hat{y}$ is the restored user-facing response. Zero direct-identifier exposure on egress requires that no true entity $e_k$ (outside public \textsc{Keep} topics) appears as a substring of $\tilde{x}$.
+\end{definition}
+
+Prior evaluations conflate unmapped leaks, homonym collisions, and postpositional errors into a single string-mismatch score. Over $N$ trials comparing $\hat{y}_i$ to gold reply $y^*_i$, we decouple outbound particle error $\mathrm{PER}_{\mathrm{send}} = \frac{1}{N}\sum_{i=1}^{N} \mathbb{I}[\mathrm{wf}(\tilde{x}_i; \tilde{\mathcal{E}}_i) = 0]$ and three mutually exclusive inbound error rates ($\mathrm{Fail}_{\mathrm{total}} = \mathrm{SLR} + \mathrm{EMR} + \mathrm{PER}_{\mathrm{out}}$):
+\begin{align}
+  \mathrm{SLR} &= \frac{1}{N}\sum_{i=1}^{N} \mathbb{I}\!\left[\exists\, \tilde{u} \in \mathrm{Aliases}(\tilde{\mathcal{E}}_i) \setminus \mathrm{Aliases}(\mathcal{E}_i) : \tilde{u} \sqsubseteq \hat{y}_i\right], \label{eq:slr} \\
+  \mathrm{EMR} &= \frac{1}{N}\sum_{i=1}^{N} \mathbb{I}\!\left[\text{no leak in } \hat{y}_i \;\wedge\; \exists\, k : \tilde{u}_k \text{ mapped to wrong entity } e_{j \neq k}\right], \label{eq:emr} \\
+  \mathrm{PER}_{\mathrm{out}} &= \frac{1}{N}\sum_{i=1}^{N} \mathbb{I}\!\left[\text{entities matched in } \hat{y}_i \;\wedge\; \mathrm{wf}(\hat{y}_i; \mathcal{E}_i) = 0\right], \label{eq:perout}
+\end{align}
+where $a \sqsubseteq b$ denotes substring containment and $\mathrm{Aliases}(\cdot)$ spans full and surname-dropped names.
+
+\section{Methodology: morphology-aware reversible gateway}
+\label{sec:method}
+
+\begin{figure}[t]
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[
+    font=\footnotesize\sffamily,
+    >=Latex,
+    box/.style={draw=black!75, rounded corners=3pt, thick, align=center, minimum height=0.88cm, inner sep=4pt, fill=white},
+    trustbox/.style={draw=blue!55!black, dashed, thick, rounded corners=5pt, fill=blue!3},
+    untrustbox/.style={draw=red!65!black, thick, rounded corners=4pt, fill=red!4, align=center, inner sep=6pt},
+    vaultbox/.style={draw=teal!70!black, thick, rounded corners=3pt, fill=teal!6, align=center, inner sep=4.5pt},
+    arr/.style={->, thick, black!80},
+    retarr/.style={->, thick, blue!65!black}
+  ]
+    % Nodes inside Trusted Boundary
+    \node[box, fill=gray!8, minimum width=2.0cm] (user) {\textbf{User Prompt $x$}\\{\scriptsize ``김민준은\dots''}\\[-1pt]{\scriptsize \texttt{[+coda, TOP]}}};
+
+    \node[box, right=0.55cm of user, minimum width=2.35cm] (ner) {\textbf{1. Detect \& Filter}\\{\scriptsize Rules + Kor-NER}\\{\scriptsize ($\mathsf{PER}$, $\mathsf{ORG}_{\mathrm{aff}}$ vs.\ \textsc{Keep})}};
+
+    \node[box, right=0.55cm of ner, minimum width=2.65cm] (pseudo) {\textbf{2. Pseudonymize $\mathcal{P}$}\\{\scriptsize Strategy \textbf{S1}--\textbf{S4}}\\{\scriptsize $O(1)$ Coda Josa Fix}};
+
+    \node[vaultbox, below=0.52cm of $(ner.south)!0.5!(pseudo.south)$, minimum width=5.55cm] (vault) {\textbf{Session Alias Vault $\mathcal{M}$ (Distinct Given-Name Sampling)}\\{\scriptsize Full: $\{\text{김민준}\leftrightarrow\text{박지아},\;\text{이서연}\leftrightarrow\text{최하은}\}$}\\{\scriptsize Alias: $\{\text{민준}\leftrightarrow\text{지아},\;\text{서연}\leftrightarrow\text{하은}\}$}};
+
+    \node[box, below=0.55cm of vault, minimum width=3.6cm, fill=blue!6] (restore) {\textbf{3. Single-Pass Alias Restore $\mathcal{R}$ + Re-Josa}\\{\scriptsize Longest-match lookup + $O(1)$ Unicode particle re-selection}};
+
+    \node[box, left=0.75cm of restore, minimum width=2.0cm, fill=gray!8] (out) {\textbf{Restored $\hat{y}$}\\{\scriptsize ``민준 씨는\dots''}\\[-1pt]{\scriptsize ``김민준이 [OK]''}};
+
+    % Untrusted External LLM
+    \node[untrustbox, right=0.85cm of $(pseudo.east)!0.5!(restore.east)$, minimum width=2.55cm, minimum height=3.3cm] (llm) {\textbf{\textcolor{red!70!black}{UNTRUSTED}}\\\textbf{External LLM API}\\{\scriptsize (KR / US / CN Models)}\\[5pt]{\scriptsize Sees surrogates only:}\\{\scriptsize $\tilde{x}$: ``박지아는\dots''}\\[4pt]{\scriptsize Truncates surname:}\\{\scriptsize $\tilde{y}$: ``지아 씨는\dots''}\\{\scriptsize ``박지아가\dots''}};
+
+    % Background Trusted Box
+    \begin{scope}[on background layer]
+      \node[trustbox, fit=(ner) (pseudo) (vault) (restore), inner sep=8pt, label={[anchor=south west, yshift=1pt, font=\scriptsize\bfseries\sffamily, text=blue!60!black]north west:TRUSTED GATEWAY BOUNDARY (PLATFORM SERVER)}] (tbound) {};
+    \end{scope}
+
+    % Arrows
+    \draw[arr] (user) -- (ner);
+    \draw[arr] (ner) -- (pseudo);
+    \draw[arr, teal!70!black, <->] (pseudo.south) -- ($(vault.north)+(1.45,0)$);
+    \draw[arr, teal!70!black] (vault.south) -- (restore.north);
+    \draw[arr, red!65!black] (pseudo.east) -- node[above, font=\scriptsize\sffamily] {$\tilde{x}$} ([yshift=0.85cm]llm.west);
+    \draw[retarr] ([yshift=-1.05cm]llm.west) -- node[above, font=\scriptsize\sffamily] {$\tilde{y}$} (restore.east);
+    \draw[retarr] (restore) -- (out);
+  \end{tikzpicture}%
+  }
+  \caption{Architecture of the proposed bidirectional Korean prompt pseudonymization gateway. Outbound operator $\mathcal{P}$ enforces $O(1)$ Unicode coda-particle agreement before crossing into the untrusted LLM API, while inbound operator $\mathcal{R}$ resolves surname-truncated aliases via $\mathcal{M}$ and re-adjusts restored particles in a single pass.}
+  \label{fig:arch}
+\end{figure}
+
+\subsection{$O(1)$ Unicode Hangul coda arithmetic and particle inventory}
+\label{subsec:unicode}
+
+Modern Hangul syllables in Unicode occupy a contiguous precomposed block from \texttt{U+AC00} (`가') to \texttt{U+D7A3} (`힣'), comprising $19 \times 21 \times 28 = 11{,}172$ code points structured lexicographically by initial consonant (\emph{choseong}), medial vowel (\emph{jungseong}), and final consonant coda (\emph{jongseong}). For any Korean entity string $w = c_1 c_2 \dots c_L$, postpositional allomorphy depends exclusively on the coda index $j(w)$ of its final character $c_L$:
+\begin{equation}
+  j(w) = \bigl(\mathrm{ord}(c_L) - \texttt{0xAC00}\bigr) \bmod 28 \in \{0, 1, \dots, 27\}.
+  \label{eq:jongseong}
+\end{equation}
+Equation~\eqref{eq:jongseong} partitions all Korean stems in constant time $O(1)$—requiring zero morphological analyzer dictionaries or neural tokenizers—into three phonologically sufficient coda equivalence classes $C(w) \in \mathcal{C} = \{\mathsf{none}, \mathsf{rieul}, \mathsf{other}\}$:
+\begin{equation}
+  C(w) =
+  \begin{cases}
+    \mathsf{none} & \text{if } j(w) = 0 \quad \text{(vowel-final syllable, e.g., 지아, 누리)}, \\
+    \mathsf{rieul} & \text{if } j(w) = 8 \quad \text{(liquid \texttt{ㄹ}-final syllable, e.g., 하늘, 해솔)}, \\
+    \mathsf{other} & \text{if } j(w) \in \{1,\dots,27\}\setminus\{8\} \quad \text{(obstruent/nasal coda, e.g., 민준, 은행)}.
+  \end{cases}
+  \label{eq:codaclass}
+\end{equation}
+
+Table~\ref{tab:josa} catalogs the 10 high-frequency allomorphic particle and copula slots implemented in our gateway. Nine slots follow a binary vowel-versus-consonant split ($\mathsf{none}$ vs.\ $\mathsf{rieul} \cup \mathsf{other}$), whereas the directional/instrumental slot \texttt{dir} (`으로/로') exhibits the classical Korean liquid-assimilation exception in which $\mathsf{rieul}$-final stems pattern with vowel-final stems to take `로' (\emph{-ro}, e.g., 하늘로, \emph{Haneul-ro}, rather than *하늘으로). Greedy longest-surface-form matching (`이에요' before `이', `이랑'/`이나' before `이', `으로' before `로') disambiguates multi-syllable particles deterministically.
+
+\begin{table}[t]
+  \caption{Inventory of 10 Korean allomorphic particle and copula slots governed by $O(1)$ Unicode coda class $C(w)$. Nine binary slots split $\{\mathsf{none}\}$ vs.\ $\{\mathsf{rieul}, \mathsf{other}\}$; directional \texttt{dir} merges $\{\mathsf{none}, \mathsf{rieul}\}$ vs.\ $\{\mathsf{other}\}$.}
+  \label{tab:josa}
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3.6pt}
+  \begin{tabular}{@{}llllll@{}}
+    \toprule
+    Slot ID & Grammatical Role (Gloss) & $C(w)=\mathsf{other}$ & $C(w)=\mathsf{rieul}$ (\texttt{ㄹ}) & $C(w)=\mathsf{none}$ & Example ($\mathsf{other}$ / $\mathsf{none}$) \\
+    \midrule
+    \texttt{subj} & Nominative (\texttt{[NOM]}) & 이 (\emph{-i}) & 이 (\emph{-i}) & 가 (\emph{-ga}) & 민준이 / 지아가 \\
+    \texttt{topic} & Topic (\texttt{[TOP]}) & 은 (\emph{-eun}) & 은 (\emph{-eun}) & 는 (\emph{-neun}) & 민준은 / 지아는 \\
+    \texttt{obj} & Accusative (\texttt{[ACC]}) & 을 (\emph{-eul}) & 을 (\emph{-eul}) & 를 (\emph{-reul}) & 민준을 / 지아를 \\
+    \texttt{with} & Comitative (\texttt{[COM]}) & 과 (\emph{-gwa}) & 과 (\emph{-gwa}) & 와 (\emph{-wa}) & 민준과 / 지아와 \\
+    \texttt{with\_col} & Colloquial Comitative & 이랑 (\emph{-irang}) & 이랑 (\emph{-irang}) & 랑 (\emph{-rang}) & 민준이랑 / 지아랑 \\
+    \texttt{or} & Disjunctive (\texttt{[DISJ]}) & 이나 (\emph{-ina}) & 이나 (\emph{-ina}) & 나 (\emph{-na}) & 민준이나 / 지아나 \\
+    \texttt{voc} & Vocative (\texttt{[VOC]}) & 아 (\emph{-a}) & 아 (\emph{-a}) & 야 (\emph{-ya}) & 민준아 / 지아야 \\
+    \texttt{cop\_pol} & Polite Copula (\texttt{[COP]}) & 이에요 (\emph{-ieyo}) & 이에요 (\emph{-ieyo}) & 예요 (\emph{-yeyo}) & 민준이에요 / 지아예요 \\
+    \texttt{copula} & Declarative Copula & 이다 (\emph{-ida}) & 이다 (\emph{-ida}) & 다 (\emph{-da}) & 민준이다 / 지아다 \\
+    \texttt{dir} & Directional (\texttt{[DIR]}) & 으로 (\emph{-euro}) & \textbf{로 (\emph{-ro})} & 로 (\emph{-ro}) & 민준으로 / 하늘로 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Pseudonymization strategies and information-theoretic analysis}
+\label{subsec:strategies}
+
+We evaluate five strategies across the reversible sanitization design space (Table~\ref{tab:strategies}):
+\begin{itemize}
+  \item \textbf{S0 (Naive Direct Substitution):} Swaps $e_k \mapsto \tilde{e}_k \sim \mathrm{Unif}(\mathcal{V}\setminus\mathcal{E})$ while keeping original particles—mirroring English-centric gateways~\citep{jathanna2026surrogateshield, elmahallawy2026veilthenreveal, sim2026middleware}.
+  \item \textbf{S1 (Dynamic $O(1)$ Particle Re-selection):} Draws $\tilde{e}_k \perp\!\!\!\perp e_k$ and re-selects the immediately following particle allomorph via Equation~\eqref{eq:codaclass} on both send and restore paths.
+  \item \textbf{S2 (Coda-Class-Matched Sampling):} Draws $\tilde{e}_k \sim \mathrm{Unif}(\mathcal{V}_{C(e_k)})$. Since $C(\tilde{e}_k) = C(e_k)$, all downstream particles—including unlisted dialectal copulas and chunked SSE token streams—stay grammatical with zero edits outside the entity span.
+  \item \textbf{S3 (Suffix-Preserving Org Replacement):} For $e_k = h_k \oplus s_k$ with generic sector suffix $s_k \in \{\text{전자, 은행, 병원, \dots}\}$, swaps only $h_k \mapsto \tilde{h}_k$, preserving domain semantics and $C(e_k)$.
+  \item \textbf{S4 (Structured Placeholders):} Inserts meta-tokens (\texttt{[이름1]}, \texttt{[기관1]})~\citep{pasch2025balancing}, which avoid name collisions but expose PII slot positions and carry ambiguous digit coda (`1' /\emph{il}/, $\mathsf{rieul}$).
+\end{itemize}
+
+We now formalize both the exact mismatch rate of naive substitution (\textbf{S0}) and the privacy cost of coda matching (\textbf{S2}).
+
+\begin{proposition}[Closed-Form Bidirectional Particle Mismatch Expectation]
+\label{prop:mismatch}
+Let a name pool $\mathcal{V}$ have coda-class probabilities $\mathbf{p} = (p_{\mathsf{none}}, p_{\mathsf{rieul}}, p_{\mathsf{other}})$. Under independent uniform draw of original entity $X \sim \mathrm{Unif}(\mathcal{V})$ and surrogate $X' \sim \mathrm{Unif}(\mathcal{V})$ (ignoring $O(1/|\mathcal{V}|)$ self-collision exclusion), the single-entity particle mismatch probability is $p_{\mathrm{std}} = 2 p_{\mathsf{none}}(1 - p_{\mathsf{none}})$ on each of the 9 binary slots and $p_{\mathrm{dir}} = 2(p_{\mathsf{none}} + p_{\mathsf{rieul}})p_{\mathsf{other}}$ on the directional slot. Uniformly across all 10 slots, the expected single-entity error rate is:
+\begin{equation}
+  p_1 = \frac{9}{10}\, 2 p_{\mathsf{none}}(1 - p_{\mathsf{none}}) + \frac{1}{10}\, 2(p_{\mathsf{none}} + p_{\mathsf{rieul}})p_{\mathsf{other}},
+  \label{eq:p1}
+\end{equation}
+and for a sentence containing $m$ independent entity--particle pairs, the sentence-level error probability is $p_m = 1 - (1 - p_1)^m$. By symmetry of $(X, X')$, outbound ($\mathrm{PER}_{\mathrm{send}}$) and inbound ($\mathrm{PER}_{\mathrm{out}}$) mismatch expectations are identical.
+\end{proposition}
+
+\begin{proof}
+A binary slot errs iff $\mathbb{I}[C(X)=\mathsf{none}] \neq \mathbb{I}[C(X')=\mathsf{none}]$, which occurs with probability $2 p_{\mathsf{none}}(1 - p_{\mathsf{none}})$. Slot \texttt{dir} errs iff $\mathbb{I}[C(X) \in \{\mathsf{none}, \mathsf{rieul}\}] \neq \mathbb{I}[C(X') \in \{\mathsf{none}, \mathsf{rieul}\}]$, occurring with probability $2(p_{\mathsf{none}}+p_{\mathsf{rieul}})p_{\mathsf{other}}$. Averaging over the 10 equiprobable slots yields~\eqref{eq:p1}; independence across $m$ distinct entity draws gives $1-(1-p_1)^m$. Substituting our benchmark Korean name distribution $\mathbf{p} = (0.36, 0.16, 0.48)$ yields $p_{\mathrm{std}} = 2(0.36)(0.64) = 0.4608$, $p_{\mathrm{dir}} = 2(0.52)(0.48) = 0.4992$, $p_1 = 0.4646$ ($46.5\%$), and $p_2 = 1 - (1 - 0.4646)^2 = 0.7134$ ($71.3\%$).
+\end{proof}
+
+\begin{proposition}[Information-Theoretic Coda Leakage]
+\label{prop:leakage}
+Let $X \sim \mathrm{Unif}(\mathcal{V})$ over a pool of size $M = |\mathcal{V}|$ with Shannon entropy $H(X) = \log_2 M$. Let $X'$ be the transmitted surrogate observed by the untrusted LLM adversary (assuming $X' \neq X$ is negligible for large $M$, or drawn with replacement from the class). Then:
+\begin{enumerate}
+  \item Under \textbf{S1}, $X' \perp\!\!\!\perp X$ and outbound particles are re-selected solely from $C(X')$, yielding zero mutual information leakage: $I_{\mathbf{S1}}(X; X') = 0.00\text{ bits}$ and residual uncertainty $H(X \mid X') = \log_2 M$.
+  \item Under \textbf{S2}, $X' \sim \mathrm{Unif}(\mathcal{V}_{C(X)})$ forms the Markov chain $X \to C(X) \to X'$ with $C(X') = C(X)$ deterministically, yielding exact mutual information leakage equal to the coda-class entropy:
+  \begin{equation}
+    I_{\mathbf{S2}}(X; X') = H(C(X)) = -\sum_{c \in \mathcal{C}} p_c \log_2 p_c, \qquad H(X \mid X') = \log_2 M - H(C(X)).
+    \label{eq:leakage}
+  \end{equation}
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+Under \textbf{S1}, neither $X'$ nor its corrected particle depends on $X$, so $P(X' \mid X) = P(X')$ and $I(X; X') = 0$. Under \textbf{S2}, observing $X'$ reveals $c = C(X') = C(X)$, and conditioned on $C(X)=c$, $X$ remains uniformly distributed over $\mathcal{V}_c$ of size $M p_c$. Thus $H(X \mid X') = \sum_{c} p_c \log_2(M p_c) = \log_2 M + \sum_c p_c \log_2 p_c = H(X) - H(C(X))$, giving $I(X; X') = H(X) - H(X \mid X') = H(C(X))$. For $M = 1{,}000$ and $\mathbf{p} = (0.36, 0.16, 0.48)$, $H(X) = 9.97$\,bits, $I_{\mathbf{S2}}(X; X') = 1.46$\,bits, and $H(X \mid X') = 8.51$\,bits ($85.4\%$ uncertainty preserved).
+\end{proof}
+
+\begin{table}[t]
+  \caption{Design taxonomy and theoretical properties of pseudonymization strategies \textbf{S0}--\textbf{S4} over person pool $M=1{,}000$ ($H(X)=9.97$\,bits). \textbf{S1} achieves zero bit leakage; \textbf{S2} trades $1.46$\,bits of coda information for complete span isolation and streaming chunk invariance.}
+  \label{tab:strategies}
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3.4pt}
+  \begin{tabular}{@{}llcccc@{}}
+    \toprule
+    Code & Transformation Mechanism & Particle Agreement & Span / Stream & Info.\ Leakage & Residual Entropy \\
+    & & ($\mathrm{PER}_{\mathrm{send}} / \mathrm{PER}_{\mathrm{out}}$) & Invariant & $I(X; X')$ & $H(X \mid X')$ \\
+    \midrule
+    \textbf{S0} & Direct span swap (keep particle) & Broken ($68.5\%$ err) & \checkmark & $0.00$\,bits & $9.97$\,bits ($100\%$) \\
+    \textbf{S1} & Swap + $O(1)$ dynamic josa re-select & Exact ($0.0\%$ err) & Needs +1 tok & $\mathbf{0.00}$\,\textbf{bits} & $\mathbf{9.97}$\,\textbf{bits ($\mathbf{100\%}$)} \\
+    \textbf{S2} & Sample surrogate in matching $C(e)$ & Exact ($0.0\%$ err) & \textbf{\checkmark\,(100\%)} & $1.46$\,bits & $8.51$\,bits ($85.4\%$) \\
+    \textbf{S3} & Org stem swap + generic suffix keep & Exact ($0.0\%$ err) & \textbf{\checkmark\,(100\%)} & Sector tag & $\log_2 |\mathcal{H}_{\mathrm{org}}|$ \\
+    \textbf{S4} & Meta-token slot (\texttt{[이름1]}, \texttt{[기관1]}) & Ambiguous slot & --\,(Reveals PII) & $0.00$\,bits$^*$ & $9.97$\,bits ($100\%$)$^*$ \\
+    \bottomrule
+  \end{tabular}
+  \\[2pt]
+  {\scriptsize $^*$Although \textbf{S4} leaks $0$ bits of character identity, it explicitly reveals PII entity positions and types to the external LLM~\citep{jathanna2026surrogateshield}.}
+\end{table}
+
+\subsection{Alias-resilient vault and distinct given-name session sampling}
+\label{subsec:vault}
+
+To defeat Failure Mode 2 (unspaced surname truncation), Algorithm~\ref{alg:gateway} enforces three invariants: (1) \textbf{Dual Full + Given-Name Alias Registration}, mapping both $\tilde{e}_k \mapsto e_k$ ($\text{박지아}\mapsto\text{김민준}$) and given-name alias $\tilde{g}_k \mapsto g_k$ ($\text{지아}\mapsto\text{민준}$) in $\mathcal{M}_{\mathrm{rev}}$ so conversational replies (``지아 씨는'', ``지아야!'') restore naturally (``민준 씨는'', ``민준아!''); (2) \textbf{Distinct Given-Name Session Sampling}, enforcing $\tilde{g}_k \notin \mathcal{G}_{\mathrm{used}}$ across all session entities so two surrogates never share a given name (preventing 임서준/안서준 $\to$ ``서준 씨'' homonym collisions); and (3) \textbf{Single-Pass Longest-Prefix Scanning}, matching keys in descending length order ($|\tilde{u}|\ge 3$ before $|\tilde{u}|=2$) with immediate $O(1)$ particle re-selection to prevent cascading re-substitution bugs inherent to chained \texttt{str.replace()} calls.
+
+\begin{algorithm}[t]
+\caption{Morphology-Aware Pseudonymization ($\mathcal{P}$) and Single-Pass Alias Restoration ($\mathcal{R}$)}
+\label{alg:gateway}
+\small
+\begin{algorithmic}[1]
+\Require Prompt $x$, detected entities $\{(e_k, \tau_k)\}_{k=1}^K$, strategy $\pi \in \{\mathbf{S1}, \mathbf{S2}, \mathbf{S3}\}$, pools $(\mathcal{V}_{\mathsf{PER}}, \mathcal{H}_{\mathsf{ORG}})$
+\State Initialize forward map $\mathcal{M}_{\mathrm{fwd}} \gets \emptyset$, reverse alias map $\mathcal{M}_{\mathrm{rev}} \gets \emptyset$, used given names $\mathcal{G}_{\mathrm{used}} \gets \{g(e_k)\}_{k=1}^K$
+\For{each unique entity $(e, \tau)$ in $x$}
+  \If{$\tau = \mathsf{PER}$}
+    \State Draw $\tilde{e} = \tilde{s}\oplus\tilde{g}$ uniformly from $\{v \in \mathcal{V}_{\mathsf{PER}} \setminus \mathcal{E} : \tilde{g} \notin \mathcal{G}_{\mathrm{used}} \;\wedge\; (\pi=\mathbf{S2} \Rightarrow C(v)=C(e))\}$
+    \State $\mathcal{G}_{\mathrm{used}} \gets \mathcal{G}_{\mathrm{used}} \cup \{\tilde{g}\}$; \quad $\mathcal{M}_{\mathrm{fwd}}[e] \gets \tilde{e}$; \quad $\mathcal{M}_{\mathrm{rev}}[\tilde{e}] \gets e$; \quad $\mathcal{M}_{\mathrm{rev}}[\tilde{g}] \gets g(e)$
+  \ElsIf{$\tau = \mathsf{ORG}_{\mathrm{aff}}$} \Comment{Public topic orgs are filtered as \textsc{Keep}}
+    \State Sample $\tilde{e}$ via stem replacement $h \mapsto \tilde{h} \in \mathcal{H}_{\mathsf{ORG}}\setminus\{h\}$ (\textbf{S3}) or pool draw (\textbf{S1}/\textbf{S2})
+    \State $\mathcal{M}_{\mathrm{fwd}}[e] \gets \tilde{e}$; \quad $\mathcal{M}_{\mathrm{rev}}[\tilde{e}] \gets e$
+  \EndIf
+\EndFor
+\State $\tilde{x} \gets \textsc{SinglePassScan}(x, \mathcal{M}_{\mathrm{fwd}}, \text{fix\_josa}=(\pi=\mathbf{S1}))$ \Comment{Send $\tilde{x}$ to untrusted $\mathcal{F}_{\mathrm{LLM}}$, receive $\tilde{y}$}
+\State $\hat{y} \gets \textsc{SinglePassScan}(\tilde{y}, \mathcal{M}_{\mathrm{rev}}, \text{fix\_josa}=(\pi=\mathbf{S1}))$ \Comment{Keys sorted by descending length $|\tilde{u}|$}
+\State \Return Restored response $\hat{y}$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Experimental evaluation}
+\label{sec:experiments}
+
+\subsection{Experimental setup and synthetic benchmark construction}
+\label{subsec:setup}
+
+\paragraph{Strict Synthetic Data Governance.}
+\emph{Zero real student or user prompt texts} were used in benchmark construction or evaluation. All runs use a $100\%$ synthetic corpus (\texttt{seed=20261121}, $N = 3{,}000$ trials/cell): (1) \textbf{Person Pool:} $M = 1{,}000$ names ($20$ surnames $\times$ $50$ given names: $36.0\%$ $\mathsf{none}$, $16.0\%$ $\mathsf{rieul}$, $48.0\%$ $\mathsf{other}$; $H(X) = 9.97$\,bits) across $10$ autobiographical templates ($9$ two-entity, $1$ single-entity directional) spanning all $10$ slots in Table~\ref{tab:josa}; (2) \textbf{Organization Pool:} $300$ compound organizations ($20$ fictional stems $\times$ $15$ sector suffixes such as \texttt{전자, 은행, 병원}) versus $10$ unstructured brand surrogates (\texttt{카로나, 델핀, \dots}) across $6$ career templates; and (3) \textbf{Truncation Stress Test:} $4$ conversational reply templates dropping surnames (e.g., ``\{a\} 씨는 웃고 있고, \{b:topic\} 옆에 서 있어요'', ``\{a:voc\}, 하고 부르는 느낌'').
+
+\subsection{RQ1: bidirectional particle mismatch rates and closed-form validation}
+\label{subsec:rq1}
+
+Table~\ref{tab:rq1} and Figure~\ref{fig:charts}(a) report outbound ($\mathrm{PER}_{\mathrm{send}}$) and inbound ($\mathrm{PER}_{\mathrm{out}}$) particle error rates across $N=3{,}000$ trials per cell. Under naive English-style span replacement (\textbf{S0}), \textbf{68.5\%} of person prompts and \textbf{68.5\%} of restored replies contain at least one ungrammatical postposition. Notably, this empirical rate matches our analytical formula in Proposition~\ref{prop:mismatch}: accounting for the exact template mix ($9$ two-entity templates with $p_2 = 71.3\%$ and $1$ single-entity directional template with $p_{\mathrm{dir}} = 49.9\%$), the theoretical expectation is $0.9(71.34\%) + 0.1(49.92\%) = 69.2\%$ (within $0.7$ percentage points of the empirical $68.5\%$ under finite-sample template slot correlations). For organizations (1 entity/prompt), \textbf{S0} incurs a \textbf{33.1\%} bidirectional particle error rate—lower than person names because compound Korean sector suffixes and brand surrogates are both consonant-heavy ($66.7\%$ vs.\ $80.0\%$ $\mathsf{other}$ coda), yet still corrupting roughly one in three sentences.
+
+In contrast, both dynamic post-replacement particle re-selection (\textbf{S1}) and coda-class-matched sampling (\textbf{S2})—as well as suffix-preserving replacement (\textbf{S3}) for organizations—reduce $\mathrm{PER}_{\mathrm{send}}$ and $\mathrm{PER}_{\mathrm{out}}$ to \textbf{0.0\%} ($0/3{,}000$ errors). Microbenchmarking on a standard single-core CPU confirms that the Unicode arithmetic and greedy 10-slot lookup add only \textbf{0.03\,ms} per prompt, introducing negligible overhead compared to network RTT ($>300$\,ms) or local SLM rewriters ($>150$\,ms)~\citep{serenari2025lopsided, siyan2025papillon}.
+
+\begin{table}[t]
+  \caption{Bidirectional particle mismatch rates (RQ1) and processing overhead on the synthetic Korean prompt benchmark ($N = 3{,}000$ trials/cell, 10 allomorphic particle slots, \texttt{seed=20261121}).}
+  \label{tab:rq1}
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{2.7pt}
+  \begin{tabular}{@{}llcccc@{}}
+    \toprule
+    Entity Category & Strategy & Outbound & Inbound & Closed-Form & Josa \\
+    & & $\mathrm{PER}_{\mathrm{send}}$ ($\downarrow$) & $\mathrm{PER}_{\mathrm{out}}$ ($\downarrow$) & Theory Pred. & Latency \\
+    \midrule
+    \multirow{3}{*}{Person ($\mathsf{PER}$, 2/sent)}
+      & \textbf{S0} (Naive span replace) & $68.5\%$ & $68.5\%$ & $69.2\%$ ($p_2=71.3\%$) & $<0.01$\,ms \\
+      & \textbf{S1} (Dynamic $O(1)$ josa) & $\mathbf{0.0\%}$ & $\mathbf{0.0\%}$ & $0.0\%$ & $0.03$\,ms \\
+      & \textbf{S2} (Coda-class match)   & $\mathbf{0.0\%}$ & $\mathbf{0.0\%}$ & $0.0\%$ & $0.02$\,ms \\
+    \midrule
+    \multirow{4}{*}{Organization ($\mathsf{ORG}_{\mathrm{aff}}$, 1/sent)}
+      & \textbf{S0} (Naive whole-brand)  & $33.1\%$ & $33.1\%$ & $34.7\%$ & $<0.01$\,ms \\
+      & \textbf{S1} (Dynamic $O(1)$ josa) & $\mathbf{0.0\%}$ & $\mathbf{0.0\%}$ & $0.0\%$ & $0.03$\,ms \\
+      & \textbf{S2} (Coda-class match)   & $\mathbf{0.0\%}$ & $\mathbf{0.0\%}$ & $0.0\%$ & $0.02$\,ms \\
+      & \textbf{S3} (Generic suffix keep) & $\mathbf{0.0\%}$ & $\mathbf{0.0\%}$ & $0.0\%$ & $0.01$\,ms \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}
+    % Panel (a): Bidirectional Particle Error Rates
+    \begin{axis}[
+      name=ax1,
+      ybar,
+      bar width=8pt,
+      width=0.435\linewidth,
+      height=4.2cm,
+      ymin=0, ymax=85,
+      ylabel={Particle Error Rate (\%)},
+      symbolic x coords={PER-S0, PER-S1, PER-S2, ORG-S0, ORG-S1/2, ORG-S3},
+      xtick=data,
+      xticklabels={\textbf{S0}\\[-2pt]{\tiny Person}, \textbf{S1}\\[-2pt]{\tiny Person}, \textbf{S2}\\[-2pt]{\tiny Person}, \textbf{S0}\\[-2pt]{\tiny Org}, \textbf{S1/S2}\\[-2pt]{\tiny Org}, \textbf{S3}\\[-2pt]{\tiny Org}},
+      xticklabel style={align=center, font=\scriptsize},
+      ylabel style={font=\footnotesize},
+      yticklabel style={font=\scriptsize},
+      ymajorgrids=true,
+      grid style={dashed, gray!35},
+      nodes near coords,
+      every node near coord/.append style={font=\tiny\bfseries, yshift=1pt},
+      title={\footnotesize\textbf{(a) RQ1: Bidirectional Particle Error ($\mathrm{PER}$)}},
+      title style={yshift=-2pt}
+    ]
+      \addplot[fill=red!65!white, draw=red!75!black] coordinates {
+        (PER-S0, 68.5) (PER-S1, 0.0) (PER-S2, 0.0) (ORG-S0, 33.1) (ORG-S1/2, 0.0) (ORG-S3, 0.0)
+      };
+    \end{axis}
+
+    % Panel (b): RQ3 Restoration Failure Decomposition
+    \begin{axis}[
+      name=ax2,
+      at={(ax1.east)},
+      anchor=west,
+      xshift=1.45cm,
+      ybar stacked,
+      bar width=10.5pt,
+      width=0.435\linewidth,
+      height=4.2cm,
+      ymin=0, ymax=115,
+      ylabel={Restoration Failure (\%)},
+      symbolic x coords={S1-Full, S0-Alias, S2-Alias, S1-Alias, S1-Dist},
+      xtick=data,
+      xticklabels={\textbf{S1}\\[-2pt]{\tiny Full}, \textbf{S0}\\[-2pt]{\tiny +Alias}, \textbf{S2}\\[-2pt]{\tiny +Alias}, \textbf{S1}\\[-2pt]{\tiny +Alias}, \textbf{S1+Alias}\\[-2pt]{\tiny +Distinct}},
+      xticklabel style={align=center, font=\scriptsize},
+      ylabel style={font=\footnotesize},
+      yticklabel style={font=\scriptsize},
+      ymajorgrids=true,
+      grid style={dashed, gray!35},
+      legend style={at={(0.98,0.97)}, anchor=north east, font=\tiny, draw=gray!50, fill=white, row sep=-1pt},
+      title={\footnotesize\textbf{(b) RQ3: Truncated-Reply Error Breakdown}},
+      title style={yshift=-2pt}
+    ]
+      \addplot[fill=red!70!white, draw=red!80!black] coordinates {
+        (S1-Full, 99.0) (S0-Alias, 0.0) (S2-Alias, 0.0) (S1-Alias, 0.0) (S1-Dist, 0.0)
+      };
+      \addplot[fill=orange!75!white, draw=orange!85!black] coordinates {
+        (S1-Full, 0.5) (S0-Alias, 2.0) (S2-Alias, 2.9) (S1-Alias, 2.0) (S1-Dist, 0.0)
+      };
+      \addplot[fill=blue!55!white, draw=blue!75!black] coordinates {
+        (S1-Full, 0.0) (S0-Alias, 57.0) (S2-Alias, 0.0) (S1-Alias, 0.0) (S1-Dist, 0.0)
+      };
+      \legend{Surrogate Leak ($\mathrm{SLR}$), Alias Collision ($\mathrm{EMR}$), Restored Josa ($\mathrm{PER}_{\mathrm{out}}$)}
+    \end{axis}
+  \end{tikzpicture}
+  \caption{Empirical evaluation summary ($N=3{,}000$/cell). (a) Naive span replacement (\textbf{S0}) breaks Korean postpositions in $68.5\%$ of person prompts and $33.1\%$ of organization prompts, whereas \textbf{S1}--\textbf{S3} achieve $0.0\%$. (b) When LLMs truncate surnames (``박지아'' $\to$ ``지아 씨''), full-name vaults leak surrogates in $99.0\%$ of replies; pairing an Alias Vault with \textbf{S1} and distinct given-name sampling eliminates all three error modes to $0.0\%$.}
+  \label{fig:charts}
+\end{figure}
+
+\subsection{RQ2: grammar--invariance--privacy trade-off and task stratification}
+\label{subsec:rq2}
+
+Comparing \textbf{S1}--\textbf{S4} reveals a sharp Pareto frontier between zero-leakage editing and streaming invariance:
+\begin{itemize}
+  \item \textbf{\textbf{S1} vs.\ \textbf{S2} (Zero Leakage vs.\ Streaming Invariance):} \textbf{S1} leaks $0.00$\,bits ($100\%$ of $9.97$-bit entropy retained), optimal for synchronous gateways, though rewriting up to $3$ trailing particle syllables requires a $3$-token lookahead buffer under SSE streaming. Conversely, \textbf{S2} leaks $H(C) = 1.46$\,bits—retaining $8.51$\,bits ($85.4\%$, $\approx 364$ candidates/class)—in exchange for \emph{strict span isolation}: no byte outside the entity span changes, ensuring $100\%$ grammaticality even for unlisted dialectal particles and zero-buffer streaming.
+  \item \textbf{Task-Stratified Error Propagation (\textbf{S0}/\textbf{S4} vs.\ \textbf{S1}/\textbf{S2}):} Across prompt tasks~\citep{deusser2026impact, pasch2025balancing, lee2026koreanjamo}, \textbf{S0}'s $68.5\%$ josa corruption stratifies by syntactic sensitivity: in \emph{factual QA}, outbound noise is partially tolerated semantically yet still corrupts $68.5\%$ of restored user answers; in \emph{grammar proofreading/translation}, outbound errors (\texttt{"박지아은*"}) trigger false grammar critiques; and in \emph{autobiographical writing}, \textbf{S4} tags (\texttt{[이름1]}) break register and expose PII slot topology~\citep{jathanna2026surrogateshield}, whereas \textbf{S1}+\textbf{S3} preserve syntax and sector semantics (`-전자', `-병원').
+\end{itemize}
+
+\subsection{RQ3: surname-truncation stress test and orthogonal error elimination}
+\label{subsec:rq3}
+
+Table~\ref{tab:rq3} and Figure~\ref{fig:charts}(b) present the surname-truncation stress test across $N=3{,}000$ conversational replies per configuration. When the vault stores only full names (\emph{Full-Name Vault Only}), surname-dropped mentions (``지아 씨'', ``지아야'') fail restoration in \textbf{99.4\%--99.5\%} of trials across \textbf{S0} and \textbf{S1} ($98.3\%$ in \textbf{S2}), leaving raw surrogate given names exposed in the final user output ($\mathrm{SLR} = \mathbf{99.0\%}$ for \textbf{S1}, $97.6\%$ for \textbf{S2}; the remaining $\sim 1\%$ represents coincidental draws where $\tilde{g}_k = g_k$).
+
+\begin{table}[t]
+  \caption{Surname-truncation restoration stress test (RQ3, $N = 3{,}000$ trials/cell) when LLM replies drop surnames (e.g., ``박지아'' $\to$ ``지아 씨''). Metrics decouple total exact-match failure into Surrogate Leak Rate ($\mathrm{SLR}$), Homonym Alias Collision ($\mathrm{EMR}$), and Restored Particle Error ($\mathrm{PER}_{\mathrm{out}}$).}
+  \label{tab:rq3}
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4.0pt}
+  \begin{tabular}{@{}llcccc@{}}
+    \toprule
+    Strategy & Session Vault Configuration & Total Restore & Surrogate Leak & Alias Collision & Restored Josa \\
+    & & Failure ($\downarrow$) & $\mathrm{SLR}$ ($\downarrow$) & $\mathrm{EMR}$ ($\downarrow$) & $\mathrm{PER}_{\mathrm{out}}$ ($\downarrow$) \\
+    \midrule
+    \textbf{S0} & Full-Name Vault Only & $99.4\%$ & $98.6\%$ & $0.3\%$ & $0.5\%$ \\
+    \textbf{S1} & Full-Name Vault Only & $99.5\%$ & $99.0\%$ & $0.5\%$ & $0.0\%$ \\
+    \textbf{S2} & Full-Name Vault Only & $98.3\%$ & $97.6\%$ & $0.7\%$ & $0.0\%$ \\
+    \midrule
+    \textbf{S0} & Full + Given-Name Alias Vault & $59.0\%$ & $\mathbf{0.0\%}$ & $\sim 2.0\%$ & $57.0\%$ \\
+    \textbf{S2} & Full + Given-Name Alias Vault & $2.9\%$ & $\mathbf{0.0\%}$ & $2.9\%$ & $\mathbf{0.0\%}$ \\
+    \textbf{S1} & Full + Given-Name Alias Vault & $2.0\%$ & $\mathbf{0.0\%}$ & $2.0\%$ & $\mathbf{0.0\%}$ \\
+    \midrule
+    \textbf{S1} & \textbf{Alias Vault + Distinct Given-Name} & $\mathbf{0.0\%}$ & $\mathbf{0.0\%}$ & $\mathbf{0.0\%}$ & $\mathbf{0.0\%}$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Introducing the \emph{Full + Given-Name Alias Vault} immediately drives $\mathrm{SLR}$ to \textbf{0.0\%} across all strategies. However, under \textbf{S0}, $59.0\%$ of replies still fail exact restoration because swapping given names without re-selecting particles induces a $57.0\%$ restored particle error ($\mathrm{PER}_{\mathrm{out}}$; slightly below $68.5\%$ because honorific ``지아 씨는'' places the particle after invariant `씨' rather than directly on the name stem). Under \textbf{S1} and \textbf{S2} with Alias Vaulting, $\mathrm{PER}_{\mathrm{out}}$ drops to $0.0\%$, leaving only a residual \textbf{2.0\%} (\textbf{S1}) and \textbf{2.9\%} (\textbf{S2}) failure rate. Diagnostic trace inspection confirms that $100\%$ of these residual errors are homonym collisions ($\mathrm{EMR}$) arising when two session surrogates draw the same given name ($1/50 = 2.0\%$ collision probability across $50$ given names in \textbf{S1}, and higher within \textbf{S2}'s smaller coda-restricted sub-pools of sizes $20$, $10$, and $20$). Enforcing \emph{distinct given-name session sampling} alongside single-pass longest-prefix scanning (Algorithm~\ref{alg:gateway}) eliminates $\mathrm{EMR}$ entirely, achieving \textbf{0.0\%} across all three failure axes.
+
+\section{Discussion, limitations, and conclusion}
+\label{sec:discussion}
+
+\paragraph{Limitations and Future Work.}
+Four scope boundaries guide future extensions: (1) \textbf{Automated Org Context Classification:} replacing oracle \textsc{Keep}/\textsc{Replace} labels without leaking prompts to external APIs motivates distilling a compact local classifier ($\le 110$\,M parameters~\citep{choi2026klegaldeid, posada2026shield}); (2) \textbf{Live Multi-LLM Evaluation:} extending our protocol with live KR/US/CN LLM calls and 10-point LLM-as-a-Judge scoring~\citep{pasch2025balancing} will capture broader surface drift (titles ``민준 대리님'', nicknames ``민준이''); (3) \textbf{Zero-Trust Client Deployment:} moving our $0.03$\,ms Unicode module and lightweight NER onto client devices will protect identifiers from the platform server itself, though quasi-identifier~\citep{staab2025anonymizers, li2026aura} and stylometric~\citep{pham2026promptanonymity} defenses remain orthogonal; and (4) \textbf{Cross-Session Policy:} balancing per-session vault unlinkability against keyed longitudinal portfolios~\citep{elmahallawy2026veilthenreveal}.
+
+\paragraph{Typological Generalization Beyond Korean.}
+Our findings carry broader implications for multilingual AI safety guardrails. Whereas isolating languages (English, Chinese) and coda-invariant agglutinative scripts (Japanese \emph{joshi} such as は/が/を, whose surface forms do not alternate with stem-final phonemes) tolerate context-free span substitution, any language coupling bound suffixes with stem phonology—such as \textbf{Turkish} vowel harmony and consonant mutation on proper-noun case suffixes (e.g., \emph{Ahmet'e} vs.\ \emph{Asl{\i}'ya}) or \textbf{Russian/Slavic} nominal declensions~\citep{beskorovainyi2026reversible}—will suffer analogous bidirectional failures unless surrogate proxies incorporate lightweight morphological agreement.
+
+\paragraph{Conclusion.}
+We showed that English-centric reversible prompt pseudonymization breaks in agglutinative Korean along two predictable axes: $68.5\%$ bidirectional postpositional mismatch and $99.0\%$ surrogate leakage under conversational surname truncation. By combining constant-time $O(1)$ Unicode Hangul coda arithmetic (\textbf{S1}, $0$ bits, $0.03$\,ms)—or coda-matched sampling (\textbf{S2}, $1.46$ bits) for streaming invariance—with a single-pass \emph{Full + Given-Name Alias Vault} and collision-free session sampling, gateways can achieve $0.0\%$ particle error and $0.0\%$ truncation leakage without auxiliary generative models.
+
+{\small
+\bibliographystyle{plainnat}
+\bibliography{references}
+}
+
+\end{document}

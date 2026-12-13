@@ -1,26 +1,48 @@
-# skku-prompt-security-code
+# Reversible Pseudonymization for Korean Prompts: Particle Agreement and Alias-Resilient Restoration
 
-**한국어 프롬프트 가역 가명화 평가 연구 (A안)**의 실험 코드, 합성 벤치마크 데이터셋, 논문 LaTeX 소스 전용 폴더입니다.
+**ADS5035: Data-Driven Security and Privacy — Final Project Code Package**  
+**Team PT11** | Seongyun Cho, Sodam Jeong · Sungkyunkwan University (SKKU)
 
-## 연결된 폴더 및 백업 링크
-
-| 구분 | 경로 / 링크 | 비고 |
-|---|---|---|
-| **연구 코드 폴더 (현재 폴더)** | [skku-prompt-security-code](file:///Users/choseongyun/Documents/GitHub/skku-prompt-security-code) | 로컬 Git 코드 폴더 (`Documents/GitHub/skku-prompt-security-code`) |
-| **연구 코드 원격지 (GitHub 예정)** | `https://github.com/rekafekili/skku-prompt-security-code` | 현재 로컬 Git 운영 (코드 확장 시 Private 원격 연결 예정) |
-| **연구 자료 폴더 (로컬)** | [skku-prompt-security-research](file:///Users/choseongyun/Documents/SKKU/skku-prompt-security-research) | 선행연구·기획서·회의록 폴더 (`Documents/SKKU/skku-prompt-security-research`) |
-| **연구 자료 백업 (Google Drive)** | [Google Drive 열기](https://drive.google.com/drive/computers) | Google Drive 앱 `컴퓨터 > 내 Mac > skku-prompt-security-research` 동기화 등록 후 폴더 공유 링크로 교체 |
+Official implementation and 100% synthetic Korean prompt benchmark for **"Reversible Pseudonymization for Korean Prompts: Particle Agreement and Alias-Resilient Restoration"** (`FinalPaper_PT11.pdf` / `Poster_PT11.pdf`).
 
 ---
 
-## 데이터 보안 원칙
+## Quick Start (One-Command Paper Reproduction)
 
-- 본 코드 저장소에는 **100% 합성(Synthetic) 프롬프트 벤치마크**와 재현 코드만 포함하며, 실제 사용자 프롬프트 원자료나 개인정보 파일은 절대 커밋하지 않습니다.
-- 선행연구 PDF, 회의록·녹화본, 투고 전략 문서는 연구 자료 폴더(`skku-prompt-security-research`)에서 관리하며, 코드에서 참조가 필요할 경우 `.env`의 `RESEARCH_DIR` 환경변수를 사용합니다.
+Requires **Python 3.9+** (standard library only; zero external dependencies).
 
-## 폴더 구조
+```bash
+python3 experiments/reproduce_paper.py
+```
 
-- `experiments/pilot_josa/`: 한국어 가명화 조사 오류 파일럿 실험 (`josa.py`, `run_pilot.py`, 결과 요약)
-- `src/`: 한국어 조사 결정론적 교정, 가명 생성 및 Alias Vault, 외부 LLM 평가 파이프라인
-- `benchmarks/`: 100% 합성 한국어 프롬프트 벤치마크 데이터셋
-- `paper/`: 논문 및 포스터 LaTeX 소스
+This single command deterministically reproduces (`seed = 20261121`, `N = 3,000` trials per cell across 10 Korean allomorphic particle slots):
+1. **Propositions 1 & 2 (Section 4.2)**: Closed-form single-entity ($p_1 = 46.5\%$) and two-entity ($p_2 = 71.3\%$) particle mismatch expectations, pool entropy ($H(X) = 9.97\text{ bits}$), and coda-class mutual-information leakage ($0.00\text{ bits}$ for **S1** vs. $1.46\text{ bits}$ for **S2**, retaining $85.4\%$ residual uncertainty).
+2. **Table 4 (RQ1 — Bidirectional Particle Mismatch & Latency)**: Naive direct span replacement (**S0**: `68.5%` person, `33.1%` organization errors) vs. **S1 / S2 / S3** (`0.0%` outbound & inbound errors at `~0.03 ms` per prompt).
+3. **Table 5 (RQ3 — Surname-Truncation Restoration Stress Test)**: Orthogonal error decomposition into Surrogate Leak Rate (`SLR`), Entity Mismatch / Homonym Collision Rate (`EMR`), and Restored Particle Error (`PER_out`), showing `99.0% -> 0.0%` leak elimination via the **Full + Given-Name Alias Vault** and `2.0% -> 0.0%` collision elimination via **Distinct Given-Name Session Sampling** (Algorithm 1).
+
+---
+
+## Repository Structure
+
+```text
+skku-prompt-security-code/
+├── src/
+│   ├── josa.py                 # O(1) Unicode Hangul syllable coda arithmetic & 10-slot particle selector
+│   └── gateway.py              # Bidirectional gateway (S0-S4), AliasVault, distinct sampling & single-pass scanner
+├── benchmarks/
+│   └── synthetic_korean.py     # 100% synthetic Korean person (M=1,000) & org (300) pools + templates
+├── experiments/
+│   ├── reproduce_paper.py      # Full reproduction suite for Propositions 1-2 & Tables 3-5
+│   └── pilot_josa/             # Round 2 milestone pilot scripts & archived results
+└── paper/
+    ├── main.tex                # NeurIPS 2026 workshop paper LaTeX manuscript
+    ├── references.bib          # Verified BibTeX bibliography
+    └── neurips_2026.sty        # Official NeurIPS 2026 style file
+```
+
+---
+
+## Data Privacy & Governance
+
+- **100% Synthetic Data**: Zero real user or student prompt texts are included anywhere in this repository. All names, compound organizations, and templates in `benchmarks/synthetic_korean.py` are purely synthetic.
+- Sensitive local environment files (`.env`) and participant records are strictly excluded via `.gitignore`.
