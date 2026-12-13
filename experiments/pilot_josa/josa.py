@@ -1,6 +1,6 @@
 """Deterministic Korean particle (josa) selection based on Hangul syllable arithmetic.
 
-Pilot code for the Round 2 review (throwaway). No external dependencies.
+Round 2 milestone pilot module. No external dependencies.
 """
 
 HANGUL_BASE = 0xAC00
