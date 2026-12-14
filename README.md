@@ -3,7 +3,7 @@
 **ADS5035: Data-Driven Security and Privacy — Final Project Code Package**  
 **Team PT11** | Seongyun Cho, Sodam Jeong · Sungkyunkwan University (SKKU)
 
-Official implementation and 100% synthetic Korean prompt benchmark for **"Reversible Pseudonymization for Korean Prompts: Particle Agreement and Alias-Resilient Restoration"** (`FinalPaper_PT11.pdf` / `Poster_PT11.pdf`).
+Official implementation and 100% synthetic Korean prompt benchmark for **"Reversible Pseudonymization for Korean Prompts: Particle Agreement and Alias-Resilient Restoration"** ([Read Paper PDF (`paper/FinalPaper_PT11.pdf`)](paper/FinalPaper_PT11.pdf)).
 
 ---
 
@@ -35,9 +35,7 @@ skku-prompt-security-code/
 │   ├── reproduce_paper.py      # Full reproduction suite for Propositions 1-2 & Tables 3-5
 │   └── pilot_josa/             # Round 2 milestone pilot scripts & archived results
 └── paper/
-    ├── main.tex                # NeurIPS 2026 workshop paper LaTeX manuscript
-    ├── references.bib          # Verified BibTeX bibliography
-    └── neurips_2026.sty        # Official NeurIPS 2026 style file
+    └── FinalPaper_PT11.pdf     # Compiled NeurIPS 2026 workshop paper PDF
 ```
 
 ---
